@@ -17,7 +17,7 @@ function stop(){bidChoice={key:'',level:null,mode:null};window.JACK_AUDIO?.stopE
 function active(){return !!data}
 function getSaved(id){try{const x=JSON.parse(sessionStorage.getItem(sessionKey)||'null');return x?.owner===id?x:null}catch{return null}}
 function status(s){lastError=s;if(notice)notice.textContent=s}
-function schedule(){clearTimeout(timer);if(data)timer=setTimeout(poll,data.kind==='speed'?250:800)}
+function schedule(){clearTimeout(timer);if(data){const g=data.game;const cloud=window.JACK_CAPABILITIES?.serverless;const delay=!cloud?(data.kind==='speed'?250:800):document.hidden?5000:!g?3500:g.finished?10000:data.kind==='speed'?650:g.turn===data.seat?2500:1000;timer=setTimeout(poll,delay)}}
 async function poll(){if(!data)return;const token=serial;if(busy||polling){schedule();return}polling=true;try{const d=await request('/state/'+encodeURIComponent(data.code));if(token!==serial)return;const next=JSON.stringify(d);data=d;if(next!==key){key=next;if(!page?.hidden)render()}if(lastError)status('')}catch(e){if(token===serial){status(e.message);if(e.status===401||e.status===404||e.status===403){stop();if(page&&!page.hidden)lobby(null)}}}finally{polling=false;if(token===serial)schedule()}}
 function attach(p,a,back){page=p;owner=a?.id||null;returnToPlay=back;}
 async function enter(kind,mode,count,code){if(busy)return;busy=true;status('Connecting…');try{const d=await request(mode==='join'?'/join':mode==='match'?'/match':'/create',mode==='join'?{code}:{game:kind,players:count,bots:mode==='bots',public:mode==='match'});data=d;key=JSON.stringify(data);chosen=[];boardSelection=null;save();status('');render();schedule()}catch(e){status(e.message)}finally{busy=false}}
