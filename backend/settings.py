@@ -8,8 +8,14 @@ def serverless():
     return os.getenv('JACK_SERVERLESS','').lower() in ('1','true') or os.getenv('VERCEL')=='1'
 def credential(feature,name):
     return os.getenv(name,'').strip() if enabled(feature) else ''
+def redis_credentials():
+    # Use complete pairs; never mix a token from one database with another URL.
+    for keys in (('UPSTASH_REDIS_REST_URL','UPSTASH_REDIS_REST_TOKEN'),('KV_REST_API_URL','KV_REST_API_TOKEN')):
+        url,token=(os.getenv(key,'').strip() for key in keys)
+        if url and token:return url.rstrip('/'),token
+    return '',''
 def redis_ready():
-    return bool(os.getenv('UPSTASH_REDIS_REST_URL') and os.getenv('UPSTASH_REDIS_REST_TOKEN'))
+    return all(redis_credentials())
 def origins():
     values={x.strip().rstrip('/') for x in os.getenv('FRONTEND_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',') if x.strip()}
     # Exact Vercel deployment names, never a wildcard for all vercel.app sites.
