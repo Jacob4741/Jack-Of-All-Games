@@ -3,7 +3,7 @@ import asyncio, json, os, secrets, time
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from . import accounts, coach_history as h, coach_bridge
+from . import accounts, coach_history as h, coach_bridge, settings
 from .community_engine import Spec, rules, simulate, CommunityGame
 router=APIRouter(prefix='/api/community')
 
@@ -72,6 +72,7 @@ def previous(a,b):
     if row[1]!=b.revision:raise HTTPException(409,'Draft changed; reopen it')
     return json.loads(row[0])
 async def generate(b,old):
+    if not settings.enabled('mastra') or not settings.enabled('gemini'):raise HTTPException(503,'AI game generation is disabled. Use the manual game designer.')
     base=os.getenv('MASTRA_URL','').strip().rstrip('/')
     url=os.getenv('JACK_MASTRA_BUILDER_URL','').strip() or (base+'/api/agents/gameBuilderAgent/generate' if base else '')
     if not url:raise HTTPException(503,'Mastra game builder is not configured')
