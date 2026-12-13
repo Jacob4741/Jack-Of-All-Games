@@ -20,7 +20,7 @@ from psycopg.conninfo import conninfo_to_dict
 def tables(db):
     return [r[0] for r in db.execute("""SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relkind IN ('r','p')
-        AND (c.relname='game_events' OR c.relname LIKE 'jack\\_%' ESCAPE '\\')
+        AND (c.relname='game_events' OR left(c.relname,5)='jack_')
         ORDER BY c.relname""").fetchall()]
 
 def name(table):
