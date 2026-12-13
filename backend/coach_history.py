@@ -22,7 +22,10 @@ def database():
     url = os.getenv('DATABASE_URL', '')
     if url:
         import psycopg
-        with psycopg.connect(url, connect_timeout=4, options='-c statement_timeout=5000') as db:
+        with psycopg.connect(url, connect_timeout=4) as db:
+            # Neon pooled connections can reject libpq startup options.
+            # Apply the timeout inside the transaction instead.
+            db.execute("SET LOCAL statement_timeout = '5000ms'")
             yield db, '%s'
     else:
         if settings.serverless():raise RuntimeError('DATABASE_URL is required on Vercel; ephemeral SQLite is disabled')
