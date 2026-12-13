@@ -142,8 +142,7 @@ def namespace():
     if not re.fullmatch('[a-zA-Z0-9:_-]{1,64}',n):raise StateUnavailable('Invalid room namespace')
     return n
 def command(*args):
-    url=os.getenv('UPSTASH_REDIS_REST_URL','').rstrip('/')
-    token=os.getenv('UPSTASH_REDIS_REST_TOKEN','')
+    url,token=settings.redis_credentials()
     if not url.startswith('https://') or not token:raise StateUnavailable('Configure Upstash Redis before hosting multiplayer.')
     try:
         response=httpx.post(url,json=list(args),headers={'Authorization':'Bearer '+token},timeout=5)
