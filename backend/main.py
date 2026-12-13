@@ -19,8 +19,9 @@ from . import accounts as _jack_accounts, tutorials as _jack_tutorials, coach_br
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/'.env')
+from . import settings
 app=FastAPI(title='DeckTogether')
-origins=os.getenv('FRONTEND_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(',')
+origins=sorted(settings.origins())
 app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST'],allow_headers=['*'])
 ROOMS={}
 TURN_SECONDS=60
@@ -98,8 +99,8 @@ class SpokenReply:
 spoken_replies=OrderedDict()
 
 async def synthesize(text):
-    key=os.getenv('ELEVENLABS_API_KEY')
-    voice_id=os.getenv('ELEVENLABS_VOICE_ID')
+    key=settings.credential('elevenlabs','ELEVENLABS_API_KEY')
+    voice_id=settings.credential('elevenlabs','ELEVENLABS_VOICE_ID')
     if not key or not voice_id:
         raise HTTPException(503,'ElevenLabs narration is not configured.')
     try:
@@ -166,7 +167,7 @@ async def event_worker():
 
 @app.on_event('startup')
 async def start_event_worker():
-    if os.getenv('DATABASE_URL'):
+    if os.getenv('DATABASE_URL') and not settings.serverless():
         print('TIGER_EVENTS worker started interval=10s',flush=True)
         app.state.event_worker=asyncio.create_task(event_worker())
 
@@ -329,7 +330,7 @@ async def disconnect_after(r,i,p):
         await asyncio.sleep(15)
 
 @app.get('/api/health')
-def health(): return {'ok':True,'version':'1.7.2','mastra':bool(_jack_bridge.agent_url()),'mastra_workflow':bool(_jack_bridge.workflow_url()),'gemini':bool(os.getenv('GEMINI_API_KEY') and os.getenv('GEMINI_MODEL')),'elevenlabs':bool(os.getenv('ELEVENLABS_API_KEY') and os.getenv('ELEVENLABS_VOICE_ID')),'tiger_data':bool(os.getenv('DATABASE_URL'))}
+def health(): return {'ok':True,'version':settings.VERSION,'serverless':settings.serverless(),'room_transport':'http' if settings.serverless() else 'websocket','redis_configured':settings.redis_ready(),'database':settings.database_provider(),'database_configured':bool(os.getenv('DATABASE_URL')),'mastra':bool(_jack_bridge.agent_url()),'mastra_workflow':bool(_jack_bridge.workflow_url()),'gemini':bool(settings.credential('gemini','GEMINI_API_KEY') and settings.credential('gemini','GEMINI_MODEL')),'elevenlabs':bool(settings.credential('elevenlabs','ELEVENLABS_API_KEY') and settings.credential('elevenlabs','ELEVENLABS_VOICE_ID')),'solana':bool(settings.credential('solana','SOLANA_ISSUER_KEYPAIR')),'tiger_data':settings.database_provider()=='tiger_data'}
 
 # Public aggregate analytics; keep SQL and cache logic in its own module.
 from .analytics import router as analytics_router
@@ -534,7 +535,7 @@ async def report(req:Auth):
         await asyncio.to_thread(save_events,r)
         _jack_history_context = await asyncio.to_thread(_jack_history.context_for, r, i)
         text=_jack_history.baseline(base_report(r,i), _jack_history_context); source='Rule-based coach'
-        key=os.getenv('GEMINI_API_KEY'); model=os.getenv('GEMINI_MODEL'); g=r.game
+        key=settings.credential('gemini','GEMINI_API_KEY'); model=settings.credential('gemini','GEMINI_MODEL'); g=r.game
         key_decisions=[]; pbm_principles=[]; learning_goal=''; history_comparison=None; verified=False
         summary,evidence=match_evidence(g,i)
         match_tricks=[sum(h['tricks'][j] for h in g.hand_summaries) for j in range(4)] if g.hand_summaries else g.tricks
@@ -564,7 +565,7 @@ async def report(req:Auth):
             if result.get('usedGemini'):parts.append('Gemini' + (' Verified' if verified else ''))
             # V2 voice cache includes an offset. Reuse only if the exact text is unchanged
             # and fits one voice chunk; otherwise generate on demand with V2 controls.
-            if result.get('audioGenerated') and isinstance(result.get('audioBase64'),str) and text==raw and len(text)<=3200:
+            if settings.enabled('elevenlabs') and result.get('audioGenerated') and isinstance(result.get('audioBase64'),str) and text==raw and len(text)<=3200:
                 try:
                     audio=base64.b64decode(result['audioBase64'],validate=True)
                     if audio:r.audio[('report',i,0)]=audio;parts.append('ElevenLabs')
