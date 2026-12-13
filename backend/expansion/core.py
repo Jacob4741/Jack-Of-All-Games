@@ -10,7 +10,7 @@ def red(c): return c[1] in 'HD'
 def cardtext(c):
     if c[0]=='X':return 'Joker'
     return ('10' if c[0]=='T' else c[0])+dict(S='♠',H='♥',D='♦',C='♣').get(c[1],c[1])
-def action(kind,label,**data): return dict(type=kind,label=label,**data)
+def action(action_type,label,**data): return dict(type=action_type,label=label,**data)
 class Game:
     def __init__(self,n,seed=None):
         self.n=n; self.rng=random.Random(seed); self.hands=[[] for _ in range(n)]; self.turn=0; self.round=0;self.dealer=n-1

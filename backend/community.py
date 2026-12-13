@@ -3,7 +3,7 @@ import asyncio, json, os, secrets, time
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from . import accounts, coach_history as h, coach_bridge
+from . import accounts, coach_history as h, coach_bridge, settings
 from .community_engine import Spec, rules, simulate, CommunityGame
 router=APIRouter(prefix='/api/community')
 
@@ -72,6 +72,7 @@ def previous(a,b):
     if row[1]!=b.revision:raise HTTPException(409,'Draft changed; reopen it')
     return json.loads(row[0])
 async def generate(b,old):
+    if not settings.enabled('mastra') or not settings.enabled('gemini'):raise HTTPException(503,'AI game generation is disabled. Use the manual game designer.')
     base=os.getenv('MASTRA_URL','').strip().rstrip('/')
     url=os.getenv('JACK_MASTRA_BUILDER_URL','').strip() or (base+'/api/agents/gameBuilderAgent/generate' if base else '')
     if not url:raise HTTPException(503,'Mastra game builder is not configured')
@@ -115,6 +116,22 @@ async def design(b:Design,req:Request):
     except ValueError:raise HTTPException(422,'Design did not pass simulation') from None
     game=await asyncio.to_thread(save,a,b,spec)
     return {'game':draft_preview(game),'reply':reply,'simulation':result,'source':'Mastra'}
+
+class ManualDesign(BaseModel):
+    spec:Spec
+    draft_id:str|None=Field(default=None,max_length=34,pattern=r'^community-[0-9a-f]{24}$')
+    revision:int=Field(default=0,ge=0)
+
+@router.post('/manual')
+def manual_design(b:ManualDesign,req:Request):
+    accounts.check_origin(req);a=accounts.current(req)
+    accounts.rate('community-manual:'+a['id'],10,600)
+    accounts.rate('community-manual-global',60,600)
+    previous(a,b)
+    try:result=simulate(b.spec.model_dump())
+    except ValueError:raise HTTPException(422,'Design did not pass simulation') from None
+    game=save(a,b,b.spec)
+    return {'game':draft_preview(game),'reply':'Your manual game passed the same rule validation and bot simulations as AI designs. Review the exact rules before publishing.','simulation':result,'source':'Manual designer'}
 
 @router.post('/publish')
 def publish(b:Publish,req:Request):

@@ -2,12 +2,18 @@
 import base64, hashlib, hmac, os, re, secrets, sqlite3, time, threading
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
-from . import coach_history as h, coach_bridge
+from . import coach_history as h, coach_bridge, settings
 
 router=APIRouter(prefix='/api/jack')
 COOKIE='jack_account_session'
 lock=threading.Lock(); limits={}
 def rate(key, n, seconds):
+    if settings.serverless():
+        from .serverless_state import rate_limit, StateUnavailable
+        try:allowed=rate_limit(key,n,seconds)
+        except StateUnavailable:raise HTTPException(503,'Rate limiter unavailable; try later') from None
+        if not allowed:raise HTTPException(429,'Too many attempts; try later')
+        return
     now=time.monotonic()
     with lock:
         if len(limits)>10000:
@@ -33,7 +39,7 @@ def public(row):return dict(id=row[0],name=row[1],avatar=row[2],created=row[3])
 def require_account():return os.getenv('JACK_REQUIRE_ACCOUNT','0')=='1'
 def check_origin(req):
     origin=req.headers.get('origin')
-    if origin and origin not in os.getenv('FRONTEND_ORIGINS','http://localhost:8000,http://127.0.0.1:8000').split(','):raise HTTPException(403,'Origin not allowed')
+    if origin and origin not in settings.origins():raise HTTPException(403,'Origin not allowed')
 def current(req,required=True):
     token=req.cookies.get(COOKIE,'')
     if token and len(token)<=100:

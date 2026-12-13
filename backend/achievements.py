@@ -1,3 +1,4 @@
+from . import settings
 """Optional Devnet achievement receipts. Mount before the catch-all static route."""
 import asyncio
 import base64
@@ -55,7 +56,7 @@ async def rpc(client, method, params):
 
 def issuer_keypair():
     from solders.keypair import Keypair
-    raw=os.getenv('SOLANA_ISSUER_KEYPAIR','').strip()
+    raw=settings.credential('solana','SOLANA_ISSUER_KEYPAIR')
     if not raw:
         raise IssuerUnavailable('Solana issuer is not configured.')
     try:
@@ -188,7 +189,7 @@ def build_achievement_router(get_room, seat_for):
     @router.get('/health')
     async def health(request:Request):
         accounts.rate('solana-health:'+str(request.client.host),12,60)
-        result={'configured':bool(os.getenv('SOLANA_ISSUER_KEYPAIR','').strip()),'network':'devnet','ready':False}
+        result={'configured':bool(settings.credential('solana','SOLANA_ISSUER_KEYPAIR')),'network':'devnet','ready':False}
         try:
             issuer=issuer_keypair()
             result['issuer']=str(issuer.pubkey())
@@ -228,7 +229,7 @@ def build_achievement_router(get_room, seat_for):
             entry=await asyncio.to_thread(stored,a['id'],match_id)
             if not entry:raise HTTPException(404,'Receipt unavailable')
             receipt,height=entry
-            if receipt['status']=='pending':
+            if receipt['status']=='pending' and settings.enabled('solana'):
                 async with httpx.AsyncClient(timeout=8) as client:
                     await advance_receipt(client,receipt,height)
                 await asyncio.to_thread(update_receipt,a['id'],match_id,receipt)
@@ -236,12 +237,13 @@ def build_achievement_router(get_room, seat_for):
 
     async def issue(owner,key,game,badges):
         nonlocal issued
+        if not settings.enabled('solana'):raise HTTPException(503,'Blockchain issuance is disabled; existing receipts are preserved.')
         async with budget_lock:
             entry=await asyncio.to_thread(stored,owner,str(key)) if owner else claims.get(key)
             async with httpx.AsyncClient(timeout=8) as client:
                 first=False
                 if entry is None:
-                    if not os.getenv('SOLANA_ISSUER_KEYPAIR','').strip():
+                    if not settings.credential('solana','SOLANA_ISSUER_KEYPAIR'):
                         raise HTTPException(503,'Solana issuer is not configured. Ask the host to configure Devnet.')
                     if not owner and issued>=MAX_CLAIMS:
                         raise HTTPException(429,'Devnet demo claim limit reached')
@@ -271,7 +273,7 @@ def build_achievement_router(get_room, seat_for):
         a=await asyncio.to_thread(accounts.current,request)
         game,outcome=await asyncio.to_thread(expansion_record,a['id'],req.match_id)
         entry=await asyncio.to_thread(stored,a['id'],'expansion:'+req.match_id)
-        return {'badges':expansion_badges(game,outcome),'enabled':bool(os.getenv('SOLANA_ISSUER_KEYPAIR','').strip()),'receipt':public_receipt(entry[0]) if entry else None}
+        return {'badges':expansion_badges(game,outcome),'enabled':bool(settings.credential('solana','SOLANA_ISSUER_KEYPAIR')),'receipt':public_receipt(entry[0]) if entry else None}
 
     @router.post('/expansion/claim')
     async def expansion_claim(req:ExpansionClaim,request:Request):
@@ -285,7 +287,7 @@ def build_achievement_router(get_room, seat_for):
     async def preview(req: Claim, request:Request):
         room, seat, key, owner = await asyncio.to_thread(context,req,request)
         entry=await asyncio.to_thread(stored,owner,str(key)) if owner else claims.get(key)
-        return {'badges':eligible(room.game, seat), 'enabled':bool(os.getenv('SOLANA_ISSUER_KEYPAIR')),
+        return {'badges':eligible(room.game, seat), 'enabled':bool(settings.credential('solana','SOLANA_ISSUER_KEYPAIR')),
                 'receipt':public_receipt(entry[0]) if entry else None}
 
     @router.post('/claim')

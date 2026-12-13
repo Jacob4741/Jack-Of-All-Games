@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from . import match_records as records
+from . import match_records as records, settings
 
 ROOT = Path(__file__).resolve().parent.parent
 METRICS = ('plays', 'partner_already_winning', 'overtakes_partner', 'challenges',
@@ -25,6 +25,7 @@ def database():
         with psycopg.connect(url, connect_timeout=4, options='-c statement_timeout=5000') as db:
             yield db, '%s'
     else:
+        if settings.serverless():raise RuntimeError('DATABASE_URL is required on Vercel; ephemeral SQLite is disabled')
         with sqlite3.connect(ROOT/'games.sqlite3', timeout=5) as db:
             yield db, '?'
 

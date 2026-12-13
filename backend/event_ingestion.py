@@ -5,7 +5,7 @@ commit together. No credentials, row payloads or raw exception details in logs.
 """
 import json, os, time
 from datetime import datetime, timezone
-from . import coach_history, match_records
+from . import coach_history, match_records, settings
 
 BATCH=500
 DDL="""CREATE TABLE IF NOT EXISTS jack_event_outbox (
@@ -66,6 +66,16 @@ def enqueue(r,mid,rows):
                 with db.cursor() as cur:
                     cur.executemany('INSERT INTO jack_event_outbox (batch_id,room,game,payload,created_at) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (batch_id) DO NOTHING',
                       [(mid+':'+str(i//BATCH),r.code,r.kind,json.dumps(rows[i:i+BATCH],separators=(',',':')),time.time()) for i in range(0,len(rows),BATCH)])
+                if settings.serverless():
+                    # The function may disappear immediately after the response. Flush this
+                    # match's batches in the same transaction; retries are idempotent.
+                    for i in range(0,len(rows),BATCH):
+                        batch=mid+':'+str(i//BATCH)
+                        queued=db.execute('SELECT payload,sent_at FROM jack_event_outbox WHERE batch_id=%s FOR UPDATE',(batch,)).fetchone()
+                        if queued and queued[1] is None:
+                            insert_batch(db,r.code,r.kind,json.loads(queued[0]))
+                            db.execute("UPDATE jack_event_outbox SET sent_at=%s,payload='' WHERE batch_id=%s",(time.time(),batch))
+
         r._events_saved=True
         print('TIGER_EVENTS queued game='+r.kind+' events='+str(len(rows)),flush=True)
         return True

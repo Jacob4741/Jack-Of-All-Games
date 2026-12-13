@@ -8,6 +8,7 @@ import time
 from threading import Lock
 
 from fastapi import APIRouter, HTTPException, Response
+from . import settings
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -27,6 +28,39 @@ WIN_FIELDS = frozenset({
 })
 
 
+def _portable_query(db,days):
+    """Ordinary PostgreSQL aggregates; no TimescaleDB extension or continuous aggregates."""
+    sources=[]
+    if db.execute("SELECT to_regclass('public.jack_coach_rounds') AS present").fetchone()['present']:
+        sources.append("SELECT game, finished_at, CASE WHEN won=1 THEN 1 ELSE 0 END AS win FROM jack_coach_rounds")
+    if db.execute("SELECT to_regclass('public.jack_expansion_history') AS present").fetchone()['present']:
+        sources.append("SELECT game, finished_at, CASE WHEN outcome='win' THEN 1 ELSE 0 END AS win FROM jack_expansion_history WHERE outcome IN ('win','loss','draw')")
+    win_rates=[];daily=[];hourly=[]
+    if sources:
+        base='WITH rounds AS ('+' UNION ALL '.join(sources)+') '
+        win_rates=db.execute(base+"""SELECT game, COUNT(*) AS rounds_played, SUM(win) AS wins,
+            ROUND(100.0*SUM(win)/COUNT(*),2)::double precision AS win_rate_pct
+            FROM rounds GROUP BY game ORDER BY game LIMIT 101""").fetchall()
+        daily=db.execute(base+"""SELECT (to_timestamp(finished_at) AT TIME ZONE 'UTC')::date AS play_date,
+            game, COUNT(*) AS rounds_played, SUM(win) AS wins FROM rounds
+            WHERE to_timestamp(finished_at)>=CURRENT_DATE-(%s*INTERVAL '1 day')
+            GROUP BY 1,2 ORDER BY 1 DESC,3 DESC,2 LIMIT 301""",(days,)).fetchall()
+    if db.execute("SELECT to_regclass('public.game_events') AS present").fetchone()['present']:
+        info={row['column_name']:row['data_type'] for row in db.execute("""SELECT column_name,data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='game_events'""").fetchall()}
+        # Use only known literal column expressions, never interpolate user-supplied SQL.
+        if 'played_at' in info and info['played_at'].startswith('timestamp'):
+            stamp="played_at" if info['played_at']=='timestamp with time zone' else "(played_at AT TIME ZONE 'UTC')"
+        elif 'recorded_at' in info:
+            stamp="recorded_at" if info['recorded_at']=='timestamp with time zone' else "(recorded_at AT TIME ZONE 'UTC')" if info['recorded_at'].startswith('timestamp') else "to_timestamp(recorded_at::double precision)"
+        else:stamp=None
+        if stamp:
+            hourly=db.execute(f"""SELECT date_trunc('hour',{stamp}) AS hour_bucket,game,COUNT(*) AS total_events
+                FROM game_events WHERE {stamp}>=NOW()-(%s*INTERVAL '1 day')
+                GROUP BY 1,2 ORDER BY 1 DESC,2 LIMIT 501""",(days,)).fetchall()
+    data=dict(win_rates=win_rates,daily_activity=daily,hourly_events=hourly)
+    return dict(window_days=days, **{k:v[:LIMITS[k]] for k,v in data.items()},
+                meta={'generated_at':datetime.now(timezone.utc).isoformat(),'limits':LIMITS,'truncated':{k:len(v)>LIMITS[k] for k,v in data.items()},'round_unit':'completed player results'})
+
 def _query(url, days):
     import psycopg
     from psycopg.rows import dict_row
@@ -35,6 +69,7 @@ def _query(url, days):
         conn.execute('SET TRANSACTION READ ONLY')
         conn.execute("SET LOCAL statement_timeout = '3000ms'")
         conn.execute("SET LOCAL lock_timeout = '1000ms'")
+        if settings.database_provider()!='tiger_data':return _portable_query(conn,days)
         rows = conn.execute(
             'SELECT to_jsonb(v) AS aggregate FROM analytics_win_rates_by_game v '
             'ORDER BY game LIMIT 101'

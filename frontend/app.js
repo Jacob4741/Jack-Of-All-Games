@@ -27,7 +27,63 @@ function choices(){const box=$('games');box.replaceChildren();for(const [key,[na
 choices();$('name').value=localStorage.getItem('deckName')||'';
 async function enter(path,solo=false){try{error('');const name=$('name').value.trim()||'Player';localStorage.setItem('deckName',name);const response=await api(path,{name,game:selected,difficulty:$('difficulty').value,code:$('code').value.trim()});session=await response.json();sessionStorage.setItem('deckSession',JSON.stringify(session));autoStart=solo;reported=false;reportData=null;state=null;leaving=false;lastSpoken=0;$('reportPanel').hidden=true;window.JACK_LEARNING?.reportDetails(null);$('reportText').textContent='';$('roomError').textContent='';show('room');connect();}catch(e){error(e.message);}}
 $('create').onclick=()=>enter('/api/create');$('solo').onclick=()=>enter('/api/create',true);$('match').onclick=()=>enter('/api/match');$('join').onclick=()=>enter('/api/join');
-function connect(){if(!session||leaving)return;const base=API||location.origin;const socket=new WebSocket(base.replace(/^http/,'ws')+'/ws/'+session.code);ws=socket;socket.onopen=()=>socket.send(JSON.stringify({token:session.token}));socket.onmessage=e=>{if(ws!==socket)return;const m=JSON.parse(e.data);if(m.type==='error'){error(m.message);return}if(m.type==='state'){state=m;render();const events=m.game?.events||[];const latest=events.at(-1);if(latest&&latest.seq>lastSpoken){const event=events.filter(e=>e.seq>lastSpoken&&['trick','challenge','finish'].includes(e.kind)).at(-1);lastSpoken=latest.seq;if(event&&$('autoVoice').checked)narrate(event.text,event.seq);}if(autoStart&&!m.game){autoStart=false;send({type:'start'});}if(m.game?.finished&&!m.tutorial&&!reported&&!m.rank_reason&&(!m.ranked||m.ranked_result?.length)){reported=true;getReport();}}};socket.onclose=e=>{if(ws!==socket||!session||leaving)return;if(e.code===1008){error('Connection rejected. Check backend origin configuration.');return;}error('Connection closed. Reconnecting…');clearTimeout(retry);retry=setTimeout(connect,1800);};socket.onerror=()=>error('Unable to connect to game server.');}
+
+window.JACK_CAPABILITIES=null;
+const readJackCapabilities=()=>fetch(API+'/api/health',{cache:'no-store',credentials:'same-origin'}).then(r=>{if(!r.ok)throw Error('Could not read server capabilities');return r.json()}).then(data=>(window.JACK_CAPABILITIES=data)).catch(()=>null);
+const jackCapabilities=readJackCapabilities();
+
+// A WebSocket-shaped adapter keeps existing game rendering, coaching and ranked UI unchanged.
+// The server remains authoritative. Never retry a move automatically after an uncertain write.
+class JackPollSocket{
+ constructor(room){
+  this.room={...room};this.readyState=0;this.closed=false;this.timer=null;this.revision=0;this.snapshot=null;this.chain=Promise.resolve();this.pending=0;this.errors=0;
+  setTimeout(()=>{if(!this.closed){this.readyState=1;this.onopen?.()}},0);
+ }
+ emit(data){if(!this.closed)this.onmessage?.({data:JSON.stringify(data)})}
+ delay(){
+  if(this.errors)return Math.min(12000,1800*2**Math.min(this.errors,3));
+  if(document.hidden)return 5000;
+  const g=this.snapshot?.game;
+  if(!g)return 3500;
+  if(g.finished)return this.snapshot.ranked&&!this.snapshot.ranked_result?.length?3500:10000;
+  if(this.snapshot.tutorial)return 5000;
+  return this.snapshot.players[g.turn]?.bot?1000:g.turn===this.snapshot.seat?3000:2000;
+ }
+ schedule(){
+  clearTimeout(this.timer);
+  if(!this.closed&&this.pending===0)this.timer=setTimeout(()=>this.enqueue(null),this.delay());
+ }
+ async request(msg,revision){
+  const res=await fetch(API+'/api/room/'+(msg?'action':'state'),{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:this.room.code,token:this.room.token,...(msg?{message:msg,revision}:{})})});
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok){
+   const err=new Error(typeof data.detail==='string'?data.detail:'Table request failed: '+res.status);err.status=res.status;throw err;
+  }
+  if(data.type==='state'){
+   this.revision=data.revision;const changed=JSON.stringify(data)!==JSON.stringify(this.snapshot);this.snapshot=data;
+   if(changed)this.emit(data);
+   if(data.action_error)this.emit({type:'error',message:data.action_error});
+  }
+ }
+ enqueue(msg){
+  clearTimeout(this.timer);this.pending++;const revision=this.revision;
+  this.chain=this.chain.then(async()=>{
+   if(this.closed&&msg?.type!=='leave')return;
+   try{await this.request(msg,revision);this.errors=0}
+   catch(e){
+    this.errors++;
+    if(!this.closed){
+     this.emit({type:'error',message:(msg?'Action not confirmed. Refreshing table. ':'')+e.message});
+     if([401,403,404].includes(e.status)){this.close(1008)}
+    }
+   }
+  }).finally(()=>{this.pending--;this.schedule()});
+ }
+ send(raw){if(this.closed)return;const msg=JSON.parse(raw);this.enqueue(msg.type?msg:null)}
+ close(code=1000){if(this.closed)return;this.closed=true;this.readyState=3;clearTimeout(this.timer);this.onclose?.({code})}
+}
+
+async function connect(){if(!session||leaving)return;const current=session;await jackCapabilities;if(!window.JACK_CAPABILITIES)await readJackCapabilities();if(current!==session||leaving)return;if(!window.JACK_CAPABILITIES){error('Unable to read server configuration. Reconnecting…');clearTimeout(retry);retry=setTimeout(connect,2500);return;}const base=API||location.origin;const socket=window.JACK_CAPABILITIES?.room_transport==='http'?new JackPollSocket(session):new WebSocket(base.replace(/^http/,'ws')+'/ws/'+session.code);ws=socket;socket.onopen=()=>socket.send(JSON.stringify({token:session.token}));socket.onmessage=e=>{if(ws!==socket)return;const m=JSON.parse(e.data);if(m.type==='error'){error(m.message);return}if(m.type==='state'){state=m;render();const events=m.game?.events||[];const latest=events.at(-1);if(latest&&latest.seq>lastSpoken){const event=events.filter(e=>e.seq>lastSpoken&&['trick','challenge','finish'].includes(e.kind)).at(-1);lastSpoken=latest.seq;if(event&&$('autoVoice').checked)narrate(event.text,event.seq);}if(autoStart&&!m.game){autoStart=false;send({type:'start'});}if(m.game?.finished&&!m.tutorial&&!reported&&!m.rank_reason&&(!m.ranked||m.ranked_result?.length)){reported=true;getReport();}}};socket.onclose=e=>{if(ws!==socket||!session||leaving)return;if(e.code===1008){error('Connection rejected. Check backend origin configuration.');return;}error('Connection closed. Reconnecting…');clearTimeout(retry);retry=setTimeout(connect,1800);};socket.onerror=()=>error('Unable to connect to game server.');}
 $('start').onclick=()=>send({type:'start'});$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(session.code);$('copy').textContent='Copied!';setTimeout(()=>$('copy').textContent='Copy code',1500)}catch{error('Room code: '+session.code)}};
 $('leave').onclick=()=>{if(session&&state?.game&&!state.game.finished&&!confirm('Leave this game? Your account records a forfeit. Ranked forfeits cost 32 RP and end the match.'))return;leaving=true;send({type:'leave'});const old=ws;ws=null;setTimeout(()=>old?.close(),200);clearTimeout(retry);session=null;state=null;sessionStorage.removeItem('deckSession');show('home');};
 $('chatForm').onsubmit=e=>{e.preventDefault();const text=$('chatInput').value.trim();if(text)send({type:'chat',text});$('chatInput').value='';};
