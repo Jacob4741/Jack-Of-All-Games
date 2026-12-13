@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field
 from . import REGISTRY, create
 from .. import accounts, coach_history, archive, event_ingestion
 from ..robot_names import robot_name
-from .. import community
+from .. import community, settings
+from ..serverless_state import RoomMap
 from ..community_engine import CommunityGame
 
 router=APIRouter(prefix='/api/expansion')
-LOCK=threading.RLock();ROOMS={};MAX_ROOMS=150
+LOCK=threading.RLock();ROOMS=RoomMap('expansion');MAX_ROOMS=150
 RULES=json.loads((Path(__file__).parent/'rules.json').read_text(encoding='utf-8'))
 SECOND_RULES=json.loads((Path(__file__).parent/'second_rules.json').read_text(encoding='utf-8'))
 SECOND_GAMES=set(SECOND_RULES)
@@ -24,7 +25,7 @@ class Seat:
     account_id:str|None
     name:str
     bot:bool=False
-    seen:float=field(default_factory=time.monotonic)
+    seen:float=field(default_factory=time.time)
     avatar:str|None=None
 @dataclass
 class Room:
@@ -36,7 +37,7 @@ class Room:
     players:list=field(default_factory=list)
     game:object=None
     revision:int=0
-    touched:float=field(default_factory=time.monotonic)
+    touched:float=field(default_factory=time.time)
     next_bot:float=0
     saved:bool=False
     match_id:str=field(default_factory=lambda:secrets.token_hex(16))
@@ -93,7 +94,7 @@ def record(r,only=None,outcome=None):
             db.execute('INSERT INTO jack_expansion_history VALUES ('+','.join([ph]*7)+') ON CONFLICT DO NOTHING',row)
     if only is None:r.saved=True
 def cleanup():
-    now=time.monotonic()
+    now=time.time()
     for k,r in list(ROOMS.items()):
         if now-r.touched>7200 or not occupied(r):
             if r.game and r.game.finished and not getattr(r,'_events_saved',False):
@@ -104,7 +105,7 @@ def start(r):
     if r.game:return
     for i,p in enumerate(r.players):
         if p is None:r.players[i]=Seat(None,robot_name(r.players),True,avatar='🤖')
-    r.game=CommunityGame(r.community_game['spec'],secrets.randbits(128)) if r.community_game else create(r.kind,r.n,secrets.randbits(128));r.game.replay_frames=[];r.game.replay_kind=r.kind;archive.capture(r.game,r.kind);r.revision+=1;r.next_bot=time.monotonic()+.4
+    r.game=CommunityGame(r.community_game['spec'],secrets.randbits(128)) if r.community_game else create(r.kind,r.n,secrets.randbits(128));r.game.replay_frames=[];r.game.replay_kind=r.kind;archive.capture(r.game,r.kind);r.revision+=1;r.next_bot=time.time()+.4
     r.telemetry.append(dict(seq=1,timestamp=time.time(),kind='deal',round=r.game.round))
     if r.game.finished:record(r)
 def advance(r):
@@ -116,7 +117,7 @@ def advance(r):
     if g.finished:
         if not r.saved or not getattr(r,'_events_saved',False):record(r)
         return
-    now=time.monotonic()
+    now=time.time()
     if g.phase in ('reaction','grab') and r.kind in ('slap-jack','egyptian-rat-slap','spoons'):
         if not r.challenge_since:r.challenge_since=now
         if now-r.challenge_since<1.5:return
@@ -139,8 +140,8 @@ def advance(r):
             r.next_bot=now+(.55 if r.kind=='speed' else .28);break
     if g.finished:record(r)
 def view(r,i):
-    r.touched=time.monotonic();r.players[i].seen=r.touched
-    return dict(code=r.code,match_id=r.match_id,kind=r.kind,community_game=r.community_game,host=r.players[i].account_id==r.host,seat=i,revision=r.revision,players=[None if p is None else dict(name=p.name,bot=p.bot,online=p.bot or time.monotonic()-p.seen<30,avatar=p.avatar) for p in r.players],game=copy.deepcopy(r.game.view(i)) if r.game else None,chat=copy.deepcopy(r.chat[-40:]))
+    r.touched=time.time();r.players[i].seen=r.touched
+    return dict(code=r.code,match_id=r.match_id,kind=r.kind,community_game=r.community_game,host=r.players[i].account_id==r.host,seat=i,revision=r.revision,players=[None if p is None else dict(name=p.name,bot=p.bot,online=p.bot or time.time()-p.seen<30,avatar=p.avatar) for p in r.players],game=copy.deepcopy(r.game.view(i)) if r.game else None,chat=copy.deepcopy(r.chat[-40:]))
 def add(r,a):
     for i,p in enumerate(r.players):
         if p and p.account_id==a['id']:return i
@@ -201,7 +202,7 @@ def move(data:Move,req:Request):
         try:r.game.act(i,data.action)
         except (ValueError,KeyError,TypeError,IndexError):raise HTTPException(409,'That action is not legal in the current state.')
         event_ingestion.action_event(r,i,data.action)
-        r.revision+=1;r.next_bot=time.monotonic()+.28
+        r.revision+=1;r.next_bot=time.time()+.28
         if r.game.finished:record(r)
         return view(r,i)
 @router.post('/chat')
