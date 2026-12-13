@@ -2,8 +2,9 @@
 Active/forfeit/interrupted are distinct from completed wins/losses. No secrets or hidden hands.
 Single process, as in the existing App Platform deployment.
 """
-import json, time, secrets
-INSTANCE = secrets.token_hex(16)
+import json, time, secrets, os
+from . import settings
+INSTANCE = ('vercel:'+os.getenv('JACK_STATE_NAMESPACE','jack-v180')) if settings.serverless() else secrets.token_hex(16)
 DDL = '''CREATE TABLE IF NOT EXISTS jack_match_attempts (
  profile_hash TEXT NOT NULL, round_id TEXT NOT NULL, game TEXT NOT NULL,
  started_at DOUBLE PRECISION NOT NULL, updated_at DOUBLE PRECISION NOT NULL,
