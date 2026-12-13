@@ -833,4 +833,27 @@ app.include_router(_jack_learning.router)
 from .expansion.api import router as expansion_router
 app.include_router(expansion_router)
 
+# Read-only connectivity probe; never returns credentials or database rows.
+_ready_cache=(0,None)
+@app.get('/api/ready')
+def readiness():
+    global _ready_cache
+    now=time.monotonic()
+    until,data=_ready_cache
+    if data is None or until<=now:
+        from . import serverless_state
+        db_ok=redis_ok=False
+        try:
+            if os.getenv('DATABASE_URL'):
+                with _jack_history.database() as (db,ph):
+                    db_ok=db.execute('SELECT 1').fetchone()[0]==1
+        except Exception:pass
+        try:
+            if settings.redis_ready():redis_ok=serverless_state.command('PING')=='PONG'
+        except Exception:pass
+        data={'ready':db_ok and redis_ok,'postgresql':db_ok,'redis':redis_ok}
+        _ready_cache=(now+30,data)
+    from fastapi.responses import JSONResponse
+    return JSONResponse(data,status_code=200 if data['ready'] else 503,headers={'Cache-Control':'no-store'})
+
 app.mount('/',StaticFiles(directory=ROOT/'frontend',html=True),name='frontend')
