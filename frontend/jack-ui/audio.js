@@ -64,7 +64,7 @@ async function start(name,text,extra,offset=0){
       const u=new SpeechSynthesisUtterance(parts[i]);utterance=u;u.volume=(prefs().voiceVolume??90)/100;
       u.onend=()=>{if(id===generation){utterance=null;speak(i+1)}};
       u.onerror=()=>{if(id===generation)failed(name,'Device narration unavailable. Press Listen to retry.')};
-      phase='playing';update('Playing · Device voice (ElevenLabs unavailable)');
+      phase='playing';update('Playing · Device voice');
       try{window.speechSynthesis.speak(u)}catch{failed(name,'Device narration unavailable.')}
     }
     speak(0);
@@ -100,7 +100,7 @@ async function start(name,text,extra,offset=0){
       if(id===generation&&error.name!=='AbortError'&&!utterance)fallback(at,error.message);
     }
   }
-  await chunk(offset);
+  if(window.JACK_CAPABILITIES?.elevenlabs===true)await chunk(offset);else fallback(offset,'Device narration unavailable.');
 }
 // Existing automatic narration calls use the same controller. Never interrupt a manual reading.
 narrate=function(text,event){if(phase!=='idle')return;return start(event==null?'report':'log',text,event==null?{}:{event})};
