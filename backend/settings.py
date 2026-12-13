@@ -17,4 +17,4 @@ def origins():
         if os.getenv(key):values.add('https://'+os.environ[key].strip().removeprefix('https://').rstrip('/'))
     return values
 def database_provider():
-    return os.getenv('JACK_DATABASE_PROVIDER','postgresql' if os.getenv('DATABASE_URL') else 'sqlite').lower()
+    return os.getenv('JACK_DATABASE_PROVIDER','postgresql').lower() if os.getenv('DATABASE_URL') else 'sqlite'
