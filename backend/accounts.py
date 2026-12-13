@@ -8,6 +8,12 @@ router=APIRouter(prefix='/api/jack')
 COOKIE='jack_account_session'
 lock=threading.Lock(); limits={}
 def rate(key, n, seconds):
+    if settings.serverless():
+        from .serverless_state import rate_limit, StateUnavailable
+        try:allowed=rate_limit(key,n,seconds)
+        except StateUnavailable:raise HTTPException(503,'Rate limiter unavailable; try later') from None
+        if not allowed:raise HTTPException(429,'Too many attempts; try later')
+        return
     now=time.monotonic()
     with lock:
         if len(limits)>10000:
