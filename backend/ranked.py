@@ -131,6 +131,15 @@ def settle(mid,game,points,winners=(),draw=False,forfeiter=None,reason=''):
         db.execute(f'DELETE FROM jack_rank_active WHERE match_id={p}',(mid,))
         return read_result(db,p,mid)
 
+def interrupt(mid,reason='expired_room'):
+    """Release a vanished room without penalizing any player's rating."""
+    with LOCK,history.database() as (db,p):
+        schema(db)
+        db.execute(f"UPDATE jack_rank_matches SET status='interrupted',reason={p},ended={p} WHERE id={p} AND status='active'",(reason,time.time(),mid))
+        db.execute(f"UPDATE jack_rank_players SET outcome='no_contest' WHERE match_id={p} AND outcome='active'",(mid,))
+        db.execute(f'DELETE FROM jack_rank_active WHERE match_id={p}',(mid,))
+    return True
+
 def profile(uid):
     with LOCK,history.database() as (db,p):
         schema(db)
