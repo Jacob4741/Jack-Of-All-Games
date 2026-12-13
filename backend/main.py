@@ -364,12 +364,30 @@ async def spectate(code:str,request:Request):
     return await asyncio.to_thread(expansion.spectate,code,a)
 
 
+async def cleanup_cloud_rooms():
+    if not settings.serverless():return
+    now=time.time()
+    for code,r in list(ROOMS.items()):
+        if now-r.touched<7200:continue
+        try:
+            if r.ranked and r.game and not r.game.finished and r.ranked_id:
+                await asyncio.to_thread(_rank.interrupt,r.ranked_id)
+            elif r.game and r.game.finished:
+                if r.ranked and not await finalize_rank(r):continue
+                await asyncio.to_thread(save_events,r)
+                if not r.tutorial and (not getattr(r,'_events_saved',False) or (any(getattr(p,'coach_profile_hash',None) for p in r.players if p) and not getattr(r,'_coach_saved',False))):continue
+            elif r.game and not r.tutorial:
+                if not await asyncio.to_thread(_jack_matches.checkpoint,r,None,'interrupted'):continue
+            ROOMS.pop(code,None)
+        except Exception as exc:print('Room expiry failed:',type(exc).__name__,flush=True)
+
 @app.post('/api/create')
 async def create(req:Join, request:Request):
     _jack_accounts.check_origin(request)
     account=await asyncio.to_thread(_jack_accounts.current,request,_jack_accounts.require_account())
     if req.match_format not in ('full','quick'):raise HTTPException(400,'Invalid match format')
     if req.game not in GAMES or req.difficulty not in ('easy','medium','hard'): raise HTTPException(400,'Invalid game or difficulty')
+    await cleanup_cloud_rooms()
     if len(ROOMS)>=300: raise HTTPException(503,'Demo server room limit reached')
     code=secrets.token_hex(3).upper()
     while code in ROOMS: code=secrets.token_hex(3).upper()
@@ -391,6 +409,7 @@ async def match(req:Join, request:Request):
     _jack_accounts.check_origin(request)
     account=await asyncio.to_thread(_jack_accounts.current,request,_jack_accounts.require_account())
     req.tutorial=False
+    await cleanup_cloud_rooms()
     if req.match_format not in ("full","quick"):raise HTTPException(400,"Invalid match format")
     if req.game=="cheat":req.match_format="full"
     for r in list(ROOMS.values()):
@@ -408,6 +427,7 @@ async def ranked_match(req:Join,request:Request):
     _jack_accounts.rate('ranked:'+a['id'],20,60)
     if req.game not in GAMES:raise HTTPException(400,'Unknown ranked game')
     async with RANK_QUEUE_LOCK:
+        await cleanup_cloud_rooms()
         for r in list(ROOMS.values()):
             if not r.ranked or (r.game and r.game.finished):continue
             for i,p in enumerate(r.players):
@@ -564,7 +584,9 @@ async def http_tick(r,i):
         if any(not x or not x.ws for x in r.players):return
         if was_missing or not r.deadline:schedule_turn(r)
     g=r.game
-    if not g or g.finished or r.tutorial:return
+    if not g or r.tutorial:return
+    if g.finished:
+        await checkpoint_turn(r);return
     if r.ranked and r.deadline and now>=r.deadline:
         if await rank_forfeit(r,g.turn,'turn_timeout'):r.revision+=1
     elif not r.ranked:
