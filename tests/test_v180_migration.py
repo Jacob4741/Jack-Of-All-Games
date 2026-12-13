@@ -166,3 +166,16 @@ def test_postgres_migration_preserves_rows(monkeypatch):
         finally:
             for name in (source_name,target_name):
                 admin.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(name)))
+
+
+def test_vercel_marketplace_redis_aliases(monkeypatch):
+    for key in ('UPSTASH_REDIS_REST_URL','UPSTASH_REDIS_REST_TOKEN','KV_REST_API_URL','KV_REST_API_TOKEN'):
+        monkeypatch.delenv(key,raising=False)
+    monkeypatch.setenv('KV_REST_API_URL','https://example.invalid/')
+    monkeypatch.setenv('KV_REST_API_TOKEN','fake-test-token')
+    assert settings.redis_ready()
+    assert settings.redis_credentials()==('https://example.invalid','fake-test-token')
+    monkeypatch.setenv('UPSTASH_REDIS_REST_URL','https://other.invalid')
+    assert settings.redis_credentials()==('https://example.invalid','fake-test-token')
+    monkeypatch.setenv('UPSTASH_REDIS_REST_TOKEN','another-fake-token')
+    assert settings.redis_credentials()==('https://other.invalid','another-fake-token')
