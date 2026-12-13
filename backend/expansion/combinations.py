@@ -62,11 +62,12 @@ def captures(table,v):
     return out
 class Scopa(Game):
     def start(self):
-        self.start_round();self.team_count=self.n//2 if self.n in (4,6) else self.n;self.team=lambda i:i%self.team_count
+        self.start_round();self.team_count=self.n//2 if self.n in (4,6) else self.n
         while True:
             self.deal(3,[c for c in deck() if c[0] not in '89T']);self.table=[self.stock.pop() for _ in range(4)]
             if sum(c[0]=='K' for c in self.table)<3:break
         self.captured=[[] for _ in range(self.team_count)];self.sweeps=[0]*self.team_count;self.last=None;self.phase='play'
+    def team(self,i):return i%self.team_count
     def advance(self):self.turn=(self.turn-1)%self.n
     def actions(self,i):
         return [action('play',f'{cardtext(c)}'+(' captures '+', '.join(cardtext(self.table[j]) for j in cs) if cs else ' to table'),card=c,capture=list(cs)) for c in self.hands[i] for cs in captures(self.table,scopa_value(c)) or [()]]
