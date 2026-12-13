@@ -8,6 +8,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
+ROOT=Path(__file__).resolve().parent.parent
+load_dotenv(ROOT/'.env')
 import httpx
 from .games import Game, GAMES, LESSONS
 from .robot_names import robot_name
@@ -17,13 +19,13 @@ from . import ranked as _rank, archive as _archive, event_ingestion as _events
 from . import learning as _jack_learning
 from . import accounts as _jack_accounts, tutorials as _jack_tutorials, coach_bridge as _jack_bridge
 
-ROOT=Path(__file__).resolve().parent.parent
-load_dotenv(ROOT/'.env')
 from . import settings
+from .serverless_state import RoomMap, StateMiddleware
 app=FastAPI(title='DeckTogether')
 origins=sorted(settings.origins())
 app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['GET','POST'],allow_headers=['*'])
-ROOMS={}
+ROOMS=RoomMap('classic')
+app.add_middleware(StateMiddleware)
 TURN_SECONDS=60
 DISCONNECT_GRACE=120
 RANK_QUEUE_LOCK=asyncio.Lock()
@@ -34,6 +36,7 @@ class Player:
     token:str=field(default_factory=lambda:secrets.token_urlsafe(24))
     bot:bool=False
     ws:object=None
+    seen:float=field(default_factory=time.time)
 
 @dataclass
 class Room:
@@ -61,7 +64,10 @@ class Room:
     ranked_result:list=field(default_factory=list)
     rank_reason:str=''
     rank_retry:object=None
-    queued_at:float=field(default_factory=time.monotonic)
+    queued_at:float=field(default_factory=time.time)
+    touched:float=field(default_factory=time.time)
+    bot_due:float=0
+    revision:int=0
 
 class Join(BaseModel):
     coach_identity: str = ""
@@ -139,6 +145,7 @@ def join_account(r,req,account):
     return result
 
 async def broadcast(r):
+    if settings.serverless():return
     for i,p in enumerate(r.players):
         if p and p.ws:
             try:
@@ -205,6 +212,13 @@ async def scheduled_move(r, delay):
         await broadcast(r)
 
 def schedule_turn(r):
+    if settings.serverless():
+        r.deadline=0;r.bot_due=0
+        if r.tutorial or not r.game or r.game.finished:return
+        if r.ranked and any(not x or not x.ws for x in r.players):return
+        if r.players[r.game.turn].bot:r.bot_due=time.time()+.55
+        else:r.deadline=time.time()+TURN_SECONDS
+        return
     if r.bot_task and r.bot_task is not asyncio.current_task(): r.bot_task.cancel()
     r.bot_task=None
     r.deadline=0
@@ -270,7 +284,7 @@ async def checkpoint_turn(r):
     if r.ranked:
         if r.game.finished:
             if await finalize_rank(r):await asyncio.to_thread(save_events,r)
-            elif not r.rank_retry or r.rank_retry.done():r.rank_retry=asyncio.create_task(retry_rank(r))
+            elif not settings.serverless() and (not r.rank_retry or r.rank_retry.done()):r.rank_retry=asyncio.create_task(retry_rank(r))
         return
     if r.game.finished:
         await asyncio.to_thread(save_events,r)
@@ -409,7 +423,8 @@ async def ranked_match(req:Join,request:Request):
                 if ROOMS.get(r.code) is not r or r.game or None not in r.players:continue
                 if await asyncio.to_thread(_jack_accounts.blocked,a,r):continue
                 result=join_account(r,req,a);r.players[result['seat']].queue_rating=rating
-                p=r.players[result['seat']];r.disconnect_tasks[result['seat']]=asyncio.create_task(disconnect_after(r,result['seat'],p))
+                p=r.players[result['seat']]
+                if not settings.serverless():r.disconnect_tasks[result['seat']]=asyncio.create_task(disconnect_after(r,result['seat'],p))
                 await broadcast(r)
                 return dict(result,ranked=True)
         if len(ROOMS)>=300:raise HTTPException(503,'Room limit reached')
@@ -418,7 +433,8 @@ async def ranked_match(req:Join,request:Request):
         r=Room(code,req.game,'medium');r.ranked=True;ROOMS[code]=r
         result=join_account(r,req,a);r.players[result['seat']].queue_rating=rating
         # Expire a queue seat if its HTTP client never opens the WebSocket.
-        p=r.players[result['seat']];r.disconnect_tasks[result['seat']]=asyncio.create_task(disconnect_after(r,result['seat'],p))
+        p=r.players[result['seat']]
+        if not settings.serverless():r.disconnect_tasks[result['seat']]=asyncio.create_task(disconnect_after(r,result['seat'],p))
         return dict(result,ranked=True)
 
 @app.get('/api/jack/ranked')
@@ -429,6 +445,8 @@ def ranked_profile(request:Request,game:str='spades'):
 
 @app.websocket('/ws/{code}')
 async def socket(ws:WebSocket,code:str):
+    if settings.serverless():
+        await ws.close(code=1008);return
     await ws.accept(); r=None; p=None
     try:
         if ws.headers.get('origin') and ws.headers.get('origin') not in origins:
@@ -500,6 +518,110 @@ async def socket(ws:WebSocket,code:str):
                     await mark_disconnected(r,i,p)
                     await broadcast(r)
 
+
+
+class RoomAction(Auth):
+    message:dict
+    revision:int
+
+def room_state(r,i):
+    return dict(type='state',code=r.code,kind=r.kind,difficulty=r.difficulty,public=r.public,seat=i,host=r.host,match_format=r.match_format,ranked=r.ranked,ranked_result=r.ranked_result,rank_reason=r.rank_reason,rank_paused=bool(r.ranked and r.game and not r.game.finished and any(not x or not x.ws for x in r.players)),revision=r.revision,
+        players=[dict(name=x.name,bot=x.bot,online=bool(x.ws) or x.bot,avatar='🤖' if x.bot else getattr(x,'avatar',None)) if x else None for x in r.players],
+        tutorial=_jack_tutorials.view(r.game) if r.tutorial and r.game else None,
+        game=r.game.view(i) if r.game else None,deadline=r.deadline,chat=r.chat[-40:])
+
+async def http_player(req,request):
+    if not settings.serverless():raise HTTPException(409,'Use the local WebSocket transport.')
+    _jack_accounts.check_origin(request)
+    r=get_room(req.code);i=seat_for(r,req.token);p=r.players[i]
+    if r.ranked or getattr(p,'account_id',None):
+        a=await asyncio.to_thread(_jack_accounts.current,request)
+        if getattr(p,'account_id',None)!=a['id']:raise HTTPException(403,'Not your table seat')
+    return r,i,p
+
+async def http_tick(r,i):
+    # Presence and timers are epoch timestamps, not process-local monotonic clocks.
+    now=time.time();p=r.players[i];was_missing=not p.ws
+    p.ws=True;p.seen=now;r.touched=now
+    if was_missing:r.revision+=1
+    for j,other in enumerate(list(r.players)):
+        if j==i or not other or other.bot:continue
+        age=now-other.seen
+        if other.ws and age>=30:
+            other.ws=False;r.revision+=1
+            if r.ranked and r.game and not r.game.finished:
+                schedule_turn(r)
+                try:await asyncio.to_thread(_rank.disconnect,r.ranked_id,j)
+                except Exception as exc:print('Ranked disconnect record failed:',type(exc).__name__,flush=True)
+        if age>=DISCONNECT_GRACE:
+            if await leave_seat(r,j,'disconnect_timeout'):r.revision+=1
+    if r.ranked:
+        if not r.game:
+            if await start_rank(r):r.revision+=1
+            return
+        if r.game.finished:
+            await checkpoint_turn(r);return
+        if any(not x or not x.ws for x in r.players):return
+        if was_missing or not r.deadline:schedule_turn(r)
+    g=r.game
+    if not g or g.finished or r.tutorial:return
+    if r.ranked and r.deadline and now>=r.deadline:
+        if await rank_forfeit(r,g.turn,'turn_timeout'):r.revision+=1
+    elif not r.ranked:
+        if r.players[g.turn].bot and r.bot_due and now>=r.bot_due:
+            g.act(g.turn,g.bot_action(g.turn,r.difficulty));r.revision+=1;schedule_turn(r)
+        elif not r.players[g.turn].bot and r.deadline and now>=r.deadline:
+            timeout_move(g);r.revision+=1;schedule_turn(r)
+    await checkpoint_turn(r)
+
+@app.post('/api/room/state')
+async def http_state(req:Auth,request:Request):
+    r,i,p=await http_player(req,request)
+    await http_tick(r,i)
+    return room_state(r,i)
+
+@app.post('/api/room/action')
+async def http_action(req:RoomAction,request:Request):
+    r,i,p=await http_player(req,request)
+    # Advance any expired turn before validating the requested move.
+    await http_tick(r,i)
+    msg=req.message;typ=msg.get('type')
+    if typ=='leave':
+        if not await leave_seat(r,i):raise HTTPException(503,'Could not save the result yet; retry.')
+        return {'type':'left'}
+    if typ in ('move','start','tutorial_continue') and req.revision!=r.revision:
+        # Return refreshed state with a visible conflict instead of replaying a stale move.
+        return dict(room_state(r,i),action_error='Table changed; choose your move again.')
+    try:
+        if typ=='start' and r.ranked:
+            if not await start_rank(r):raise ValueError('Ranked requires four connected human players.')
+        elif typ=='start':
+            if i!=r.host or r.game:raise ValueError('Only the host can start a waiting room.')
+            for k,x in enumerate(r.players):
+                if x is None:r.players[k]=Player(robot_name(r.players),bot=True)
+            r.game=_jack_tutorials.start(r.kind) if r.tutorial else Game(r.kind,match_format=r.match_format,standard=True)
+            if not r.tutorial and not await asyncio.to_thread(_jack_matches.checkpoint,r):
+                r.game=None;raise ValueError('Match storage unavailable; try starting again.')
+            r.checkpoint_hands=0
+        elif typ=='move':
+            if not r.game:raise ValueError('Start the game first.')
+            if r.ranked and (r.game.finished or any(not x or not x.ws for x in r.players)):raise ValueError('Ranked match is paused or finished.')
+            if r.tutorial:_jack_tutorials.advance(r.game,msg.get('action'))
+            else:r.game.act(i,msg.get('action'))
+        elif typ=='tutorial_continue':
+            if not r.tutorial or i!=r.host or not r.game or r.game.turn==i:raise ValueError('No scripted bot move is ready.')
+            _jack_tutorials.advance(r.game)
+        elif typ=='chat':
+            _jack_accounts.rate('classic-chat:'+str(getattr(p,'account_id',None) or p.token),20,60)
+            text=str(msg.get('text','')).strip()[:240]
+            if text:r.chat.append(dict(name=p.name,text=text));r.chat=r.chat[-40:]
+        else:raise ValueError('Unknown action.')
+    except (ValueError,KeyError,TypeError,IndexError) as exc:
+        return dict(room_state(r,i),action_error=str(exc)[:240])
+    r.revision+=1
+    if typ in ('start','move'):schedule_turn(r)
+    await checkpoint_turn(r)
+    return room_state(r,i)
 
 def base_report(r,i):
     g=r.game; m=g.metrics[i]; won=i in g.winners
