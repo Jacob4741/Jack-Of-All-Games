@@ -15,7 +15,7 @@ function render(page,account,login,openGame){
  for(let i=2;i<=6;i++){const opt=el('option',i+' players');opt.value=String(i);count.append(opt)}count.value='4';
  const content=el('div'),status=el('p',undefined,'jack-section-note');
  const nav=box('div',[b('Browse games',()=>browse()),b('Create game',()=>create())],'jack-tools');
- page.replaceChildren(el('h1','Community'),el('p','Discover games made by other players, or design your own with Jack’s Mastra game builder.'),nav,status,content);
+ page.replaceChildren(el('h1','Community'),el('p','Discover games made by other players, or build your own using the free rule designer. Optional AI generation can be enabled by the host.'),nav,status,content);
  content.append(box('div',[b('♠ Browse community games',()=>browse(),'jack-mode'),b('✦ Create a game',()=>create(),'jack-mode')],'jack-dialog-grid'));
  function meta(g){window.JACK_EXPANSION_RULES[g.id]=g;return {id:g.id,name:g.name,creator:g.creator,icon:'♣',level:0,min:g.counts[0],max:g.counts[0],playerCounts:g.counts,teams:g.teams,status:'expansion',documentRules:true,category:g.category,lesson:g.summary}}
  async function browse(){
@@ -38,7 +38,7 @@ function render(page,account,login,openGame){
   if(busy)return;mode='create';status.textContent='';
   if(!account){content.replaceChildren(el('p','Sign in to save drafts and publish games.'),b('Sign in',login));return}
   draft=null;reply='';simulation=null;title.value='';description.value='';count.value='4';studio();
-  try{const d=await req('/drafts');if(!alive()||mode!=='create'||draft||busy||title.value||description.value)return;if(d.games.length){const saved=box('section',[el('h2','Your private drafts')],'panel');for(const g of d.games)saved.append(b(g.name+' · revision '+g.revision,()=>{draft=g;title.value=g.name;count.value=String(g.counts[0]);description.value='';reply='Saved draft';simulation=null;studio()}));content.prepend(saved)}}catch(e){if(alive())status.textContent=e.message}
+  try{const d=await req('/drafts');if(!alive()||mode!=='create'||draft||busy||title.value||description.value)return;if(d.games.length){const saved=box('section',[el('h2','Your private drafts')],'panel');for(const g of d.games)saved.append(b(g.name+' · revision '+g.revision,()=>{draft=g;title.value=g.name;count.value=String(g.counts[0]);description.value=g.spec?.description||'';reply='Saved draft';simulation=null;studio()}));content.prepend(saved)}}catch(e){if(alive())status.textContent=e.message}
  }
  function studio(){
   content.replaceChildren();status.textContent='';
@@ -46,9 +46,34 @@ function render(page,account,login,openGame){
    if(busy)return;
    if(title.value.trim().length<2||description.value.trim().length<4){status.textContent='Enter a title and a description or revision request.';return}
    busy=true;setBusy(true);status.textContent='Mastra is designing and checking your game…';
-   try{const d=await req('/design',{title:title.value.trim(),players:Number(count.value),description:description.value.trim(),draft_id:draft?.id||null,revision:draft?.revision||0});if(!alive())return;reply=d.reply;if(d.game){draft=d.game;simulation=d.simulation;description.value=''}studio();if(!d.game)status.textContent='No new design produced. Your previous draft is unchanged.'}catch(e){if(alive())status.textContent=e.message}finally{busy=false;if(alive())setBusy(false)}
+   try{const d=await req('/design',{title:title.value.trim(),players:Number(count.value),description:description.value.trim(),draft_id:draft?.id||null,revision:draft?.revision||0});if(!alive())return;reply=d.reply;if(d.game){draft=d.game;simulation=d.simulation;description.value=draft.spec?.description||''}studio();if(!d.game)status.textContent='No new design produced. Your previous draft is unchanged.'}catch(e){if(alive())status.textContent=e.message}finally{busy=false;if(alive())setBusy(false)}
   },'jack-mode');
-  const form=box('section',[el('h2',draft?'Revise your game':'Create a game'),field('Title',title),field('Number of players',count),field(draft?'What should change?':'Describe the rules',description),el('p','Supported designs: trick-taking or shedding games using a standard deck. Bidding and arbitrary new mechanics are not yet supported.','jack-section-note'),design],'panel jack-community-studio');
+  const original=draft?.spec||{archetype:'trick_taking',min_rank:'2',suits:['S','H','D','C'],hand_size:5,rounds:1,trump_mode:'none',follow_suit:true,must_break_trump:false,teams:false,points_per_trick:1,point_cards:{},lowest_score_wins:false,match_rule:'suit_or_rank',wild_ranks:[],skip_ranks:[],reverse_ranks:[],draw_two_ranks:[],draw_penalty:1};
+  function choice(options,value){const node=el('select');for(const [v,t] of options){const o=el('option',t);o.value=v;node.append(o)}node.value=String(value);return node}
+  function number(value,min,max){const node=el('input');node.type='number';node.min=min;node.max=max;node.value=value;return node}
+  function toggle(value){const node=el('input');node.type='checkbox';node.checked=!!value;return node}
+  const archetype=choice([['trick_taking','Trick taking'],['shedding','Shedding']],original.archetype);
+  const handSize=number(original.hand_size,1,13),rounds=number(original.rounds,1,5),points=number(original.points_per_trick, -20,50);
+  const trump=choice([['none','No trump'],['caller_chooses','Caller chooses'],['S','Spades'],['H','Hearts'],['C','Clubs'],['D','Diamonds']],original.trump_mode);
+  const follow=toggle(original.follow_suit),teams=toggle(original.teams),lowest=toggle(original.lowest_score_wins),breakTrump=toggle(original.must_break_trump);
+  const match=choice([['suit_or_rank','Match suit or rank'],['higher_or_equal_rank','Higher or equal rank'],['same_suit_only','Match suit only']],original.match_rule);
+  const advanced=el('textarea');advanced.rows=5;advanced.value=JSON.stringify({min_rank:original.min_rank,suits:original.suits,point_cards:original.point_cards,wild_ranks:original.wild_ranks,skip_ranks:original.skip_ranks,reverse_ranks:original.reverse_ranks,draw_two_ranks:original.draw_two_ranks,draw_penalty:original.draw_penalty},null,2);
+  const advancedBox=el('details');advancedBox.append(el('summary','Advanced rules (optional JSON)'),advanced);
+  const trickFields=box('div',[field('Hands per match',rounds),field('Trump',trump),field('Follow suit',follow),field('Break trump before leading',breakTrump),field('Four-player teams',teams),field('Points per trick',points),field('Lowest score wins',lowest)],'jack-community-field');
+  const shedFields=box('div',[field('Matching rule',match)],'jack-community-field');
+  function toggleRules(){const trick=archetype.value==='trick_taking';trickFields.hidden=!trick;shedFields.hidden=trick;teams.disabled=!trick||count.value!=='4';if(teams.disabled)teams.checked=false}
+  archetype.onchange=toggleRules;count.onchange=toggleRules;toggleRules();
+  const manual=b('Validate and save manual design',async()=>{
+   if(busy)return;
+   if(title.value.trim().length<2||description.value.trim().length<4){status.textContent='Enter a title and a description of at least four characters.';return}
+   let extra;
+   try{extra=JSON.parse(advanced.value);if(!extra||typeof extra!=='object'||Array.isArray(extra))throw Error()}catch{status.textContent='Advanced rules must be a JSON object.';return}
+   const trick=archetype.value==='trick_taking';
+   const spec={...extra,name:title.value.trim(),description:description.value.trim().slice(0,240),players:Number(count.value),archetype:archetype.value,hand_size:Number(handSize.value),rounds:trick?Number(rounds.value):1,trump_mode:trick?trump.value:'none',follow_suit:follow.checked,must_break_trump:trick&&breakTrump.checked,teams:trick&&teams.checked,points_per_trick:Number(points.value),lowest_score_wins:lowest.checked,match_rule:match.value};
+   busy=true;setBusy(true);status.textContent='Validating rules and simulating games…';
+   try{const d=await req('/manual',{spec,draft_id:draft?.id||null,revision:draft?.revision||0});if(!alive())return;draft=d.game;reply=d.reply;simulation=d.simulation;description.value=draft.spec.description;studio()}catch(e){if(alive())status.textContent=e.message}finally{busy=false;if(alive())setBusy(false)}
+  },'jack-mode');
+  const form=box('section',[el('h2',draft?'Revise your game':'Create a game'),field('Title',title),field('Number of players',count),field('Description',description),el('p','Free manual designer: choose explicit rules, then validate and simulate your design before publishing.','jack-section-note'),field('Game type',archetype),field('Cards per player',handSize),trickFields,shedFields,advancedBox,manual,...(window.JACK_CAPABILITIES?.mastra?[el('h3','Optional AI-assisted design'),el('p','Enter a natural-language request in the description field.'),design]:[])],'panel jack-community-studio');
   content.append(form);if(reply)content.append(box('section',[el('h2','Jack’s design feedback'),el('p',reply)],'panel'));
   if(!draft)return;
   const preview=box('section',[el('h2',draft.name),el('p','Created by '+account.name+' · '+draft.counts[0]+' players · '+draft.category),el('p',draft.summary),el('h3','Implemented rules'),el('p',draft.rules,'expansion-rule-text'),el('p',simulation?simulation.games_tested+' bot simulations finished; maximum '+simulation.max_actions+' actions.':'Saved validated draft. Rechecked before publication.')],'panel');
