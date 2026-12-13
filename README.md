@@ -1,91 +1,130 @@
-# Jack of All Games — v1.8.0 migration preview
+# Jack of All Games
 
-This branch prepares the existing 49-game platform for Vercel Hobby, Upstash Redis and Neon PostgreSQL. The original game engines and interfaces remain in place. This is a migration candidate, not a verified production deployment.
+**Version 1.8.0 · Hack Cats 2026**
+
+[Play Jack of All Games](https://jackofallgames.vercel.app) · [Release history](https://github.com/Jacob4741/Jack-Of-All-Games/releases)
+
+Jack of All Games is a browser-based card-game platform built to bring people together around familiar games, new challenges, and educational coaching. It brings 49 games, multiplayer rooms, tutorials, rankings, player statistics, achievements, and a community game studio into one application.
+
+## Features
+
+- Classic and expansion card games, including Spades, Hearts, Euchre, Hog It Pig It and Kings Corner.
+- Multiplayer rooms with server-authoritative game rules and per-player private hands.
+- Interactive tutorials, rules and rule-based Ask Jack coaching.
+- Player accounts, match history, statistics, rankings and achievements.
+- Community game studio for manually designing supported game variants.
+- Browser speech synthesis for narration, where supported by the device.
+- Optional AI coaching, generated games, external narration and blockchain receipts that are disabled by default.
+
+## Architecture
+
+| Component | Technology |
+| --- | --- |
+| Frontend | HTML, CSS and JavaScript |
+| Backend and game engines | Python 3.12, FastAPI |
+| Hosting | Vercel Hobby |
+| Persistent accounts and history | Neon PostgreSQL |
+| Shared room state | Upstash Redis |
+| Production multiplayer transport | HTTP polling |
+| Local development | SQLite and WebSockets |
+
+The public deployment is at **https://jackofallgames.vercel.app**. The application runs without paid AI services. Its free-tier setup is intended for a personal, noncommercial project within each provider's usage limits; it is not unlimited hosting. Vercel Hobby does not charge for extra usage automatically. Review Neon and Upstash plan limits separately.
 
 ## Local development (Windows Anaconda Prompt)
 
-From the repository directory:
+Clone the repository or open your existing checkout, then use the repository root:
 
 ```bat
-git fetch origin
-git switch migration/v1.8.0-vercel
+git switch main
+git pull --ff-only origin main
 conda activate decktogether
 python -m pip install -r requirements.txt
 if not exist .env copy .env.example .env
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-If needed create the environment first: `conda create -n decktogether python=3.12 -y`.
-Open http://127.0.0.1:8000. Local mode uses SQLite and the original WebSocket transport. An existing .env is not overwritten; add the settings from .env.example and turn optional providers off explicitly. For a clean local SQLite run, leave DATABASE_URL blank. Back up any existing local database before changing environments.
+If the environment does not exist, first run `conda create -n decktogether python=3.12 -y`.
 
-## Vercel preview (free-tier target, noncommercial use)
+Open http://127.0.0.1:8000. Local development uses SQLite and WebSockets by default. Leave `DATABASE_URL` blank for local SQLite. Existing .env files are not overwritten; review settings and explicitly disable optional providers. Back up existing databases before switching environments.
 
-1. Create a free Neon PostgreSQL database for preview testing and a free Upstash Redis database; keep paid upgrades off.
-2. Import Jacob4741/Jack-Of-All-Games into Vercel. Framework FastAPI, repository root, Python 3.12. Use this branch for a preview, not the existing production branch. Do not change DNS or shut down the previous host yet.
-3. In project Settings > Environment Variables add:
+## Deploy to Vercel
 
-| Variable | Preview value |
+1. Import the repository into Vercel using FastAPI, the repository root and Python 3.12.
+2. Connect Neon PostgreSQL and Upstash Redis on appropriate free-tier plans.
+3. Configure the server-side environment variables below. Use separate databases and namespaces for preview testing rather than production player data.
+4. Deploy from main and verify the health and readiness endpoints.
+
+| Variable | Production setting |
 | --- | --- |
 | JACK_SERVERLESS | 1 |
-| JACK_STATE_NAMESPACE | jack-v180-preview |
+| JACK_STATE_NAMESPACE | jack-v180-prod |
 | JACK_DATABASE_PROVIDER | neon |
 | DATABASE_URL | Neon pooled PostgreSQL connection URL |
-| UPSTASH_REDIS_REST_URL | Upstash REST URL |
-| UPSTASH_REDIS_REST_TOKEN | Upstash REST token |
+| UPSTASH_REDIS_REST_URL | Upstash REST URL (or marketplace KV_REST_API_URL) |
+| UPSTASH_REDIS_REST_TOKEN | Upstash REST token (or marketplace KV_REST_API_TOKEN) |
 | JACK_REQUIRE_ACCOUNT | 1 |
 | JACK_SECURE_COOKIE | 1 |
-| FRONTEND_ORIGINS | exact HTTPS origins for the deployment; comma-separated |
+| FRONTEND_ORIGINS | Exact allowed HTTPS origins, comma-separated |
 | ENABLE_GEMINI | false |
-| ENABLE_ELEVENLABS | false |
 | ENABLE_MASTRA | false |
+| ENABLE_ELEVENLABS | false |
 | ENABLE_SOLANA | false |
 
-Vercel-generated deployment origins are also recognized through the runtime environment. Do not expose tokens in frontend/config.js or GitHub. Keep preview and production databases and state namespaces separate.
+Vercel deployment origins are also recognized through its runtime environment. Store real credentials only in ignored local .env files or the hosting provider's environment settings. Never put credentials into frontend/config.js.
 
-4. Deploy the branch. Check /api/health for version 1.8.0, HTTP room transport, Redis configuration and database provider. Configuration flags do not prove connectivity.
-5. Register test accounts, play both classic and expansion games across independent browsers, reconnect, complete a ranked match, exercise tutorials, review statistics and replays, verify manual community design, test device narration, and check that no optional provider receives calls. Test simultaneous moves and cloud cold starts.
+## Optional integrations
 
-## Preserve existing player data
+All external AI and blockchain integrations are disabled by default. To enable one in a separate environment, explicitly set its feature flag and supply the appropriate server-side credentials.
 
-Keep the original PostgreSQL source and a secure backup. The migration utility copies public jack_* tables and game_events (including logical Timescale hypertable rows) into a **new empty** ordinary PostgreSQL database. It copies all columns including account identifiers, password hashes, statistics and receipts, recreates supported constraints and indexes, and compares row counts and full-row fingerprints before committing. Unsupported schema features fail closed; custom tables and nonpublic schemas need separate review.
+- **Gemini:** ENABLE_GEMINI, GEMINI_API_KEY, GEMINI_MODEL.
+- **Mastra:** ENABLE_MASTRA, Gemini enabled, MASTRA_URL or explicit endpoint variables. Keep the agent service's credentials and audio configuration independent.
+- **ElevenLabs:** ENABLE_ELEVENLABS, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID.
+- **Solana:** ENABLE_SOLANA, SOLANA_ISSUER_KEYPAIR. Use Devnet only. Existing stored receipts can still be read with issuance disabled.
 
-On a trusted local machine, set JACK_SOURCE_DATABASE_URL and JACK_TARGET_DATABASE_URL in your ignored .env (use direct connections suitable for bulk COPY). Never send database credentials or private exports in chat or GitHub.
+With optional integrations disabled, Ask Jack uses rule-based advice, the community studio supports manual validated designs, and narration uses the browser's speech synthesis where available.
 
-```bat
-python scripts/migrate_postgres.py
-```
+## Verify and test
 
-Review the inventory and source backup. For the final copy, stop all writers to the old database and allow matches to finish. Then run:
+- [Configuration health](https://jackofallgames.vercel.app/api/health) reports version, transport, provider configuration and feature flags.
+- [Database readiness](https://jackofallgames.vercel.app/api/ready) checks actual PostgreSQL and Redis connectivity.
 
-```bat
-python scripts/migrate_postgres.py --apply --source-frozen
-```
-
-This is a copy, not a move: the original database is unchanged. Verify results before assigning the populated Neon database to production. If there are pending event-outbox rows, review and drain them using the existing event ingestion utilities. Reconcile old active ranked sessions at cutover; live rooms and browser-only histories are not migrated. Users must sign in again when changing domain.
-
-Use a distinct JACK_STATE_NAMESPACE=jack-v180-prod in production. Preview testing must never point at the production source. Do not cancel the old host until the production smoke tests, data verification, backup and rollback plan are complete.
-
-## Optional paid integrations
-
-All optional provider calls are disabled by default, even if credentials are accidentally present. Configure secrets only in server-side environment variables.
-
-- Gemini: ENABLE_GEMINI=true plus GEMINI_API_KEY and GEMINI_MODEL.
-- Mastra: ENABLE_MASTRA=true and Gemini enabled, with MASTRA_URL or the explicit endpoint variables. Keep its own remote credentials and audio settings controlled independently.
-- ElevenLabs: ENABLE_ELEVENLABS=true plus ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID. Reuse the previous voice ID from your own saved configuration if desired; the template intentionally leaves it blank. Device speech synthesis is the default and depends on browser support.
-- Solana: ENABLE_SOLANA=true plus SOLANA_ISSUER_KEYPAIR. Existing stored receipts remain readable with issuance disabled. Use Devnet only.
-- Ask Jack has rule-based advice and reflection when external AI is off. The community game studio supports manual validated designs without a model.
-
-## Domain
-
-A Vercel-provided *.vercel.app address is free while the project is hosted. Request jackofallgames.vercel.app if available, or a similar project name. Keep jackofallgames.club by adding it in Vercel Domains and updating DNS at your registrar after verified cutover. Custom domain renewal is separate and may cost money; the Vercel address does not need a purchased domain.
-
-## Verification and limitations
+From the repository root:
 
 ```bat
 python -m pytest -q tests/test_v180_migration.py
 node tests/test_table_controls_v172.cjs
 ```
 
-The migration checks run on this branch through GitHub Actions. They exercise serialization, feature gates and a simulated HTTP room flow. Live Upstash, Neon, full multi-device/ranked and Vercel production tests remain mandatory before release. Redis serializes room transactions with a shared fenced lease, but Redis and PostgreSQL do not form a single atomic transaction; failures between stores require recovery testing, particularly ranked settlement. Polling uses free-tier quotas; large player counts or long-running rooms may exceed them. Free hosting is not unlimited, and no paid service or upgrade is required by this configuration. No production data has been copied by the code changes themselves.
+The migration suite covers game-state serialization, feature gates and simulated HTTP room flows, with disposable Redis and PostgreSQL tests in GitHub Actions. Before a new production deployment, test independent-browser multiplayer, reconnects, completed matches, statistics, rankings and replays. Verify disabled providers receive no requests.
 
-Source and destination database backups are private. Do not commit .env files.
+Room transactions use fenced Redis leases. Redis and PostgreSQL are not one atomic transaction; cross-store recovery and ranked settlement require care. HTTP polling consumes free-tier quotas. Health and readiness checks do not prove that every gameplay path has been tested.
+
+## Data migration and backups
+
+The PostgreSQL migration utility copies supported public jack_* tables and game_events (including logical Timescale rows) into a **new empty** ordinary PostgreSQL database. It recreates supported constraints and indexes and verifies row counts and full-row fingerprints before committing. Unsupported schema features fail closed.
+
+Use a trusted machine and set JACK_SOURCE_DATABASE_URL and JACK_TARGET_DATABASE_URL in an ignored local .env file. Use direct connections suitable for bulk COPY.
+
+```bat
+python scripts/migrate_postgres.py
+```
+
+Review the inventory and secure backup first. Stop all writers to the old database and allow matches to finish before applying:
+
+```bat
+python scripts/migrate_postgres.py --apply --source-frozen
+```
+
+The source database is unchanged by the copy. Review pending event outbox entries and active ranked sessions at cutover. Live rooms and browser-only histories are not migrated, and users must sign in again after changing domains. Do not retire an old database until required data has been verified or securely backed up. A code deployment alone does not transfer existing accounts.
+
+## Security and maintenance
+
+Keep credentials, private keys, database files, exports and backups out of Git. Only blank configuration templates belong in the public repository. Enable GitHub secret scanning, push protection and dependency alerts when available. Use least-privilege credentials and revoke unused integration keys. Never share live database exports in a public issue or pull request.
+
+The free Vercel address does not require purchasing a domain. A custom domain is optional and its registration or renewal may have separate costs.
+
+## Project history
+
+Created for Hack Cats 2026. Earlier versions explored AI coaching, speech generation, blockchain achievements and cloud analytics. Version 1.8.0 makes the core game platform independent of those paid integrations.
+
+See [v1.8.0 release notes](RELEASE_NOTES/v1.8.0.md) for the migration and maintenance summary.

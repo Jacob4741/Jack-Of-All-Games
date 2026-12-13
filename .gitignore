@@ -28,3 +28,18 @@ Thumbs.db
 
 agents/node_modules/
 agents/.mastra/
+
+# Additional private database exports and key material
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.dump
+*.pem
+*.key
+*.p12
+*.pfx
+wallet.json
+keypair.json
