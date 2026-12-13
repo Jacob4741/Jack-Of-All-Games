@@ -96,3 +96,73 @@ def test_http_classic_across_requests(monkeypatch):
         assert stale.json()['action_error']
         bad=client.post('/api/room/state',json={**auth,'token':'bad'})
         assert bad.status_code==403
+
+
+def test_redis_fenced_transactions(monkeypatch):
+    import os,uuid
+    url=os.getenv('JACK_TEST_REDIS_URL')
+    if not url:pytest.skip('Disposable Redis test service not configured')
+    import redis
+    r=redis.Redis.from_url(url,decode_responses=True)
+    monkeypatch.setenv('JACK_STATE_NAMESPACE','ci-'+uuid.uuid4().hex)
+    monkeypatch.setattr(state,'command',r.execute_command)
+    lock,store=state.lock_keys()
+    try:
+        token,old=state.acquire(None)
+        assert old=={}
+        room=main.Room('ABCDEF','spades','medium')
+        state.commit(token,old,{'classic':{'ABCDEF':room},'expansion':{}})
+        token,old=state.acquire(['classic:ABCDEF'])
+        assert state.decode(old['classic:ABCDEF']).code=='ABCDEF'
+        # A replacement lease must reject writes from the old owner.
+        r.delete(lock)
+        new_token,new_old=state.acquire(None)
+        with pytest.raises(state.StateUnavailable):
+            state.commit(token,old,{'classic':{},'expansion':{}})
+        state.release(token)
+        assert r.get(lock)==new_token
+        state.commit(new_token,new_old,{'classic':{},'expansion':{}})
+        assert r.hlen(store)==0
+        assert state.rate_limit('test',1,60)
+        assert not state.rate_limit('test',1,60)
+    finally:
+        for key in r.scan_iter(state.namespace()+':*'):r.delete(key)
+
+
+def test_postgres_migration_preserves_rows(monkeypatch):
+    import os,uuid
+    url=os.getenv('JACK_TEST_POSTGRES_URL')
+    if not url:pytest.skip('Disposable PostgreSQL test service not configured')
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    from scripts.migrate_postgres import migrate
+    source_name='jack_src_'+uuid.uuid4().hex[:12]
+    target_name='jack_dst_'+uuid.uuid4().hex[:12]
+    with psycopg.connect(url,autocommit=True) as admin:
+        for name in (source_name,target_name):
+            admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
+        try:
+            source_url=make_conninfo(url,dbname=source_name)
+            target_url=make_conninfo(url,dbname=target_name)
+            with psycopg.connect(source_url) as src:
+                src.execute('CREATE TABLE jack_accounts (id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, rating INTEGER DEFAULT 1000)')
+                src.execute('CREATE TABLE jack_history (id TEXT PRIMARY KEY, account_id TEXT REFERENCES jack_accounts(id), result JSONB)')
+                src.execute('CREATE INDEX idx_history_account ON jack_history(account_id)')
+                src.execute("INSERT INTO jack_accounts VALUES ('account1','fake-test-hash',1234)")
+                src.execute("INSERT INTO jack_history VALUES ('game1','account1','{\"won\":true}')")
+            with psycopg.connect(source_url) as src,psycopg.connect(target_url) as dst:
+                migrate(src,dst,False)
+                assert dst.execute("SELECT to_regclass('public.jack_accounts')").fetchone()[0] is None
+                dst.rollback()
+            with psycopg.connect(source_url) as src,psycopg.connect(target_url) as dst:
+                migrate(src,dst,True)
+            with psycopg.connect(target_url) as dst:
+                assert dst.execute('SELECT * FROM jack_accounts').fetchone()==('account1','fake-test-hash',1234)
+                assert dst.execute('SELECT result FROM jack_history').fetchone()[0]=={'won':True}
+                assert dst.execute("SELECT to_regclass('public.idx_history_account')").fetchone()[0]
+            with psycopg.connect(source_url) as src,psycopg.connect(target_url) as dst:
+                with pytest.raises(RuntimeError,match='not empty'):migrate(src,dst,True)
+        finally:
+            for name in (source_name,target_name):
+                admin.execute(sql.SQL('DROP DATABASE IF EXISTS {} WITH (FORCE)').format(sql.Identifier(name)))
