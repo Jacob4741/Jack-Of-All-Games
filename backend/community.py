@@ -119,26 +119,7 @@ async def design(b:Design,req:Request):
 
 class ManualDesign(BaseModel):
     spec:Spec
-    draft_id:str|None=Field(default=None,max_length=34,pattern=r'^community-[0-9a-f]{24}
-def publish(b:Publish,req:Request):
-    accounts.check_origin(req);a=accounts.current(req);accounts.rate('community-publish:'+a['id'],10,600)
-    with h.database() as (db,p):
-        schema(db)
-        row=db.execute(f"SELECT id,creator,spec,revision FROM jack_community_games WHERE id={p} AND owner={p} AND status='draft' AND revision={p}",(b.id[10:],a['id'],b.revision)).fetchone()
-        if not row:raise HTTPException(404,'Draft not found or changed')
-        simulate(json.loads(row[2]))
-        cur=db.execute(f"UPDATE jack_community_games SET status='published',creator={p},updated={p} WHERE id={p} AND owner={p} AND status='draft' AND revision={p}",(a['name'],time.time(),row[0],a['id'],b.revision))
-        if cur.rowcount!=1:raise HTTPException(409,'Draft changed')
-    return {'game':public((row[0],a['name'],row[2],row[3]))}
-@router.post('/discard')
-def discard(b:Publish,req:Request):
-    accounts.check_origin(req);a=accounts.current(req)
-    with h.database() as (db,p):
-        schema(db)
-        cur=db.execute(f"DELETE FROM jack_community_games WHERE id={p} AND owner={p} AND status='draft' AND revision={p}",(b.id[10:],a['id'],b.revision))
-        if cur.rowcount!=1:raise HTTPException(404,'Draft not found')
-    return {'ok':True}
-)
+    draft_id:str|None=Field(default=None,max_length=34,pattern=r'^community-[0-9a-f]{24}$')
     revision:int=Field(default=0,ge=0)
 
 @router.post('/manual')
@@ -146,7 +127,7 @@ def manual_design(b:ManualDesign,req:Request):
     accounts.check_origin(req);a=accounts.current(req)
     accounts.rate('community-manual:'+a['id'],10,600)
     accounts.rate('community-manual-global',60,600)
-    previous(a,b)  # ownership and revision checks are identical to the AI builder
+    previous(a,b)
     try:result=simulate(b.spec.model_dump())
     except ValueError:raise HTTPException(422,'Design did not pass simulation') from None
     game=save(a,b,b.spec)
